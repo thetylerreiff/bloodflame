@@ -1,0 +1,12 @@
+/// `bloodflame`: an ASCII fire for the terminal.
+Package {
+    name: "bloodflame"
+    version: "0.1.0"
+    entry: "bloodflame.main"
+    deps: [
+        Dep { name: "noise", source: .Blood }
+        Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }
+    ]
+    // No C of its own: `main` provides `std.os.Libc` for the terminal host.
+    ffi: Ffi {}
+}

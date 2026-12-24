@@ -1,0 +1,94 @@
+/// Turns heat into glyphs and colour, and draws a fire into a terminal grid.
+namespace bloodflame
+
+/// One rung of the ramp: cells at least this hot show `glyph` in this colour over this glow.
+@derive(Copy)
+pub struct Rung {
+    pub from: f32
+    pub glyph: u8
+    pub ink: [f32; 3]
+    pub glow: [f32; 3]
+}
+
+pub const RUNGS: [Rung; 11] = [
+    Rung { from: 0.0, glyph: ' ', ink: [0.0, 0.0, 0.0], glow: [0.0, 0.0, 0.0] },
+    Rung { from: 0.015, glyph: '.', ink: [118.0, 40.0, 32.0], glow: [0.0, 0.0, 0.0] },
+    Rung { from: 0.05, glyph: ':', ink: [132.0, 46.0, 36.0], glow: [2.0, 0.0, 0.0] },
+    Rung { from: 0.13, glyph: '^', ink: [156.0, 58.0, 42.0], glow: [5.0, 1.0, 0.0] },
+    Rung { from: 0.19, glyph: '*', ink: [180.0, 74.0, 48.0], glow: [10.0, 2.0, 0.0] },
+    Rung { from: 0.24, glyph: 'x', ink: [200.0, 88.0, 54.0], glow: [17.0, 3.0, 0.0] },
+    Rung { from: 0.29, glyph: 's', ink: [212.0, 104.0, 60.0], glow: [24.0, 4.0, 1.0] },
+    Rung { from: 0.34, glyph: 'S', ink: [221.0, 118.0, 64.0], glow: [31.0, 6.0, 2.0] },
+    Rung { from: 0.38, glyph: '#', ink: [229.0, 126.0, 64.0], glow: [38.0, 8.0, 3.0] },
+    Rung { from: 0.43, glyph: '$', ink: [228.0, 146.0, 78.0], glow: [42.0, 9.0, 3.0] },
+    Rung { from: 0.82, glyph: '$', ink: [255.0, 204.0, 118.0], glow: [66.0, 19.0, 6.0] },
+]
+
+/// The rung `heat` stands on.
+pub fn rung_of(heat: f32) -> u64 {
+    let at: u64 = 0
+    for i in 1..RUNGS.len() { if heat >= RUNGS[i].from { at = i } }
+    at
+}
+
+/// The glyph for `heat`.
+pub fn glyph_of(heat: f32) -> u8 { RUNGS[rung_of(heat)].glyph }
+
+/// `a` to `b` by `t`, as a colour.
+priv fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> terminal.Color {
+    terminal.rgb(
+        (a[0] + (b[0] - a[0]) * t).to_u8(),
+        (a[1] + (b[1] - a[1]) * t).to_u8(),
+        (a[2] + (b[2] - a[2]) * t).to_u8(),
+    )
+}
+
+/// Shades between two rungs. Few enough that neighbours often share one, which keeps frames small.
+priv const SHADES: f32 = 4.0
+
+/// The colours for `heat`, stepped towards the next rung. The hottest cells are bold.
+pub fn style_of(heat: f32) -> terminal.Style {
+    let i = rung_of(heat)
+    let top = RUNGS.len() - 1
+    let lo = RUNGS[i]
+    let hi = RUNGS[std.num.min(i + 1, top)]
+    // Only the two `$` rungs are far enough apart to need shades in between.
+    let t: f32 = if lo.glyph != hi.glyph || i == top { 0.0 } else {
+        std.f32.floor((heat - lo.from) / (hi.from - lo.from) * SHADES) / SHADES
+    }
+    terminal.style_full(
+        mix(lo.ink, hi.ink, t), mix(lo.glow, hi.glow, t),
+        if i == top { terminal.ATTR_BOLD } else { terminal.ATTR_NONE },
+    )
+}
+
+/// A spark's glyph shrinks as it burns out.
+pub fn spark_glyph(life: f32) -> u8 {
+    if life > 0.7 { '*' } else if life > 0.35 { '^' } else { '.' }
+}
+
+priv fn put(mut g: terminal.Grid, col: u64, row: u64, glyph: u8, style: terminal.Style) {
+    terminal.put_char(mut g, col, row, std.text.Char(glyph.to_u32()), style)
+}
+
+/// Draws the whole fire into `g`, clipped to whichever of the two is smaller.
+pub fn paint(mut g: terminal.Grid, f: Fire) {
+    let cols = std.num.min(g.cols, f.cols)
+    let rows = std.num.min(g.rows, f.rows)
+    for row in 0..rows {
+        for col in 0..cols {
+            let heat = f.at(col, row)
+            put(mut g, col, row, glyph_of(heat), style_of(heat))
+        }
+    }
+    for s in f.sparks {
+        let col = s.x.to_u64()
+        let row = s.y.to_u64()
+        if col < cols && row < rows {
+            // Ash-pale against the flames, keeping the glow of the cell it passes over.
+            let ink = mix([70.0, 48.0, 42.0], [206.0, 168.0, 146.0], s.life)
+            let style = terminal.style_fg_bg(ink, style_of(f.at(col, row)).bg)
+            put(mut g, col, row, spark_glyph(s.life), style)
+        }
+    }
+}

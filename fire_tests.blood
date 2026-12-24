@@ -1,0 +1,104 @@
+namespace bloodflame
+
+/// A fire that has burned long enough to settle.
+priv fn lit(cols: u64, rows: u64, seed: u64, fuel: f32) -> Fire {
+    let f = Fire.new(cols, rows, seed)
+    f.fuel = fuel
+    for _ in 0..rows * 3 { f.step() }
+    f
+}
+
+/// Mean heat of the visible rows `from..to`.
+priv fn mean(f: Fire, from: u64, to: u64) -> f32 {
+    let sum: f32 = 0.0
+    for row in from..to { for col in 0..f.cols { sum += f.at(col, row) } }
+    sum / ((to - from) * f.cols).to_f32()
+}
+
+test "the ramp climbs the ten glyphs of the reference in order" {
+    let seen: Vec<u8> = []
+    for i in 0..RUNGS.len() {
+        assert glyph_of(RUNGS[i].from) == RUNGS[i].glyph
+        if i > 0 { assert RUNGS[i].from > RUNGS[i - 1].from }
+    }
+    for i in 0..10 { seen.push(RUNGS[i].glyph) }
+    assert seen == b" .:^*xsS#$"
+    assert glyph_of(1.0) == '$'
+}
+
+test "only the hottest cells are bold" {
+    assert terminal.attr_has(style_of(1.0).attr, terminal.ATTR_BOLD)
+    assert !terminal.attr_has(style_of(0.5).attr, terminal.ATTR_BOLD)
+}
+
+test "a settled fire is hot at the bottom and cooler going up" (seed: u64) {
+    let f = lit(96, 27, seed, 1.0)
+    let dollar = RUNGS[9].from
+    let low = mean(f, 18, 27)
+    let middle = mean(f, 9, 18)
+    let high = mean(f, 0, 9)
+    assert low > middle && middle > high
+    assert low > dollar
+    assert high < 0.25
+}
+
+test "heat stays in range at the smallest and largest feeds" (seed: u64) {
+    for fuel in [MIN_FUEL, MAX_FUEL] {
+        let f = lit(40, 12, seed, fuel)
+        for h in f.heat { assert h >= 0.0 && h <= 1.0 }
+        for s in f.sparks { assert s.x >= 0.0 && s.x < 40.0 && s.y >= 0.0 && s.life > 0.0 }
+    }
+}
+
+test "more fuel burns higher, and feeding stops at the limits" {
+    assert mean(lit(80, 24, 7, 1.5), 0, 24) > mean(lit(80, 24, 7, 0.6), 0, 24)
+    let f = Fire.new(4, 4, 1)
+    for _ in 0..50 { f.feed(0.1) }
+    assert f.fuel == MAX_FUEL
+    for _ in 0..50 { f.feed(-0.1) }
+    assert f.fuel == MIN_FUEL
+}
+
+test "one seed always burns the same way" {
+    let a = lit(50, 20, 42, 1.0)
+    let b = lit(50, 20, 42, 1.0)
+    for i in 0..a.heat.len() { assert a.heat[i] == b.heat[i] }
+}
+
+test "a resize keeps the feed and is already alight" {
+    let f = lit(30, 10, 3, 1.2)
+    f.resize(70, 22)
+    assert f.cols == 70 && f.rows == 22 && f.fuel == 1.2
+    assert mean(f, 16, 22) > 0.5
+}
+
+test "tiny and empty terminals do not trap" {
+    for cols in 0..3 {
+        for rows in 0..3 {
+            let f = lit(cols, rows, 5, 1.0)
+            f.step()
+            let g = terminal.new_grid(std.num.max(cols, 1), std.num.max(rows, 1))
+            paint(mut g, f)
+            assert f.heat.len() == cols * (rows + 2)
+        }
+    }
+}
+
+test "painting puts the bottom row's flames in the grid" {
+    let f = lit(60, 20, 9, 1.0)
+    let g = terminal.new_grid(60, 20)
+    paint(mut g, f)
+    let hot: u64 = 0
+    for col in 0..60 { if terminal.cell_text(g, col, 19) == "$" { hot += 1 } }
+    assert hot > 30
+}
+
+test "keys: q, escape and ctrl-c quit, the arrows feed" {
+    assert key_of(.Key { code: 'q', mods: 0, kind: terminal.KEY_PRESS }) == .Quit
+    assert key_of(.Key { code: terminal.KEY_ESCAPE, mods: 0, kind: terminal.KEY_PRESS }) == .Quit
+    assert key_of(.Key { code: 'c', mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS }) == .Quit
+    assert key_of(.Key { code: 'c', mods: 0, kind: terminal.KEY_PRESS }) == .Other
+    assert key_of(.Key { code: terminal.KEY_UP, mods: 0, kind: terminal.KEY_REPEAT }) == .More
+    assert key_of(.Key { code: terminal.KEY_DOWN, mods: 0, kind: terminal.KEY_PRESS }) == .Less
+    assert key_of(.Key { code: 'q', mods: 0, kind: terminal.KEY_RELEASE }) == .Other
+}

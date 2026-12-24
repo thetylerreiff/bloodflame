@@ -1,0 +1,79 @@
+/// `bloodflame`: burns until you press `q`.
+namespace bloodflame
+
+/// 24 steps a second.
+priv const STEP_NS: u64 = 41_666_667
+priv const FEED_STEP: f32 = 0.1
+
+@derive(Copy, Eq)
+pub enum Key { Quit, More, Less, Other }
+
+/// What a terminal event asks for.
+pub fn key_of(ev: terminal.Event) -> Key {
+    let .Key { code, mods, kind, .. } = ev else { return .Other }
+    if kind == terminal.KEY_RELEASE { return .Other }
+    if code == terminal.KEY_ESCAPE || ev.types('q') { return .Quit }
+    if code == 'c' && (mods & terminal.MOD_CTRL) != 0 { return .Quit }
+    if code == terminal.KEY_UP { return .More }
+    if code == terminal.KEY_DOWN { return .Less }
+    .Other
+}
+
+/// Burns on `h` until a quit key or the terminal goes away.
+priv fn burn(mut h: terminal.Host) needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env } {
+    let size = h.size()
+    let screen = terminal.Screen.from_caps(terminal.caps_from_env(), .Dark, size.ws_col, size.ws_row)
+    // Nearly every row changes each frame. Letting the terminal scroll some of them first saves little
+    // and flashes a blank row where frames are not synchronized.
+    screen.enc.hard_scroll = false
+    let fire = Fire.new(size.ws_col.to_u64(), size.ws_row.to_u64(), h.now())
+    let input: [u8; 256] = [0; 256]
+    let due = h.now()
+    loop {
+        let now = h.now()
+        if now >= due {
+            fire.step()
+            paint(mut screen.grid, fire)
+            screen.dirty = true
+            // After a stall, carry on from now instead of racing to catch up.
+            due = std.num.max(due + STEP_NS, now)
+        }
+        let bytes = screen.present(fire.steps)
+        if !h.show(mut screen, bytes) { return }
+
+        let wait = screen.wait_deadline(due)
+        h.sync_input_deadline(screen.wait_deadline(0))
+        let got = h.read(wait, mut input)
+        if got < 0 { return }
+        screen.keys_from_host(h)
+        loop {
+            let ev = screen.read_event(input[0..got.to_u64()])
+            if ev is .None { break }
+            if ev is .Resize { cols, rows, .. } {
+                screen.fit(cols.to_u16(), rows.to_u16())
+                fire.resize(cols.to_u64(), rows.to_u64())
+            }
+            match key_of(ev) {
+                .Quit => return,
+                .More => fire.feed(FEED_STEP),
+                .Less => fire.feed(-FEED_STEP),
+                .Other => (),
+            }
+            continue
+        }
+        continue
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys } {
+        let h = terminal.Host.open_options(terminal.HostOptions { mouse: false })
+        if !h.is_tty() {
+            let _ = terminal.Host.close(move h)
+            std.sys.Stdio.eprintln("bloodflame: run me in a terminal")
+            return 1
+        }
+        burn(mut h)
+        if terminal.Host.close(move h) == 0 { 0 } else { 1 }
+    }
+}

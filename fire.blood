@@ -1,0 +1,128 @@
+/// The fire itself: a grid of heat that rises, spreads and cools. Pure and seeded, so the same
+/// seed always burns the same way.
+namespace bloodflame
+
+/// Rows of fuel kept below the visible grid; the lowest visible row draws its heat from them.
+priv const BED_ROWS: u64 = 2
+/// The chance, per column and step, that a spark leaves the fire.
+priv const SPARK_RATE: f32 = 0.0022
+pub const MIN_FUEL: f32 = 0.4
+pub const MAX_FUEL: f32 = 1.8
+
+/// A spark carried up by the hot air. `life` runs from 1 down to 0.
+@derive(Copy)
+pub struct Spark {
+    pub x: f32
+    pub y: f32
+    pub drift: f32
+    pub rise: f32
+    pub life: f32
+}
+
+pub struct Fire {
+    pub cols: u64
+    pub rows: u64
+    /// Row-major heat in `[0, 1]`, row 0 at the top, with `BED_ROWS` of fuel at the end.
+    pub heat: Vec<f32>
+    pub sparks: Vec<Spark>
+    /// How well the fire is fed: 1 fills most of the grid, less burns lower.
+    pub fuel: f32
+    pub steps: u64
+    priv field: noise.Noise
+    priv rng: std.rand.Rng
+}
+
+/// An unlit fire of `cols` by `rows` cells.
+pub fn Fire.new(cols: u64, rows: u64, seed: u64) -> Fire {
+    let heat: Vec<f32> = Vec.with_capacity(cols * (rows + BED_ROWS))
+    for _ in 0..cols * (rows + BED_ROWS) { heat.push(0.0) }
+    Fire {
+        cols, rows, heat: move heat, sparks: [], fuel: 1.0, steps: 0,
+        field: noise.Noise { seed: (seed & 0xffff_ffff).to_u32() },
+        rng: std.rand.seeded(seed),
+    }
+}
+
+/// The heat of a visible cell.
+pub fn Fire.at(f: Fire, col: u64, row: u64) -> f32 { f.heat[row * f.cols + col] }
+
+/// Feeds the fire more (or less) by `by`, within `MIN_FUEL..MAX_FUEL`.
+pub fn Fire.feed(mut f: Fire, by: f32) { f.fuel = std.f32.clamp(f.fuel + by, MIN_FUEL, MAX_FUEL) }
+
+/// Changes the size. The new grid is burned in first, so a resize never shows a cold screen.
+pub fn Fire.resize(mut f: Fire, cols: u64, rows: u64) {
+    if cols == f.cols && rows == f.rows { return }
+    let next = Fire.new(cols, rows, f.rng.next())
+    next.fuel = f.fuel
+    f = move next
+    for _ in 0..rows * 2 { f.step() }
+}
+
+/// Advances the fire by one step: about one row of rise.
+pub fn Fire.step(mut f: Fire) {
+    if f.cols == 0 || f.rows == 0 { return }
+    f.steps += 1
+    f.stoke()
+    f.rise()
+    f.fly()
+}
+
+/// Lays the fuel bed: nearly solid heat with slow, wandering dark gaps.
+priv fn Fire.stoke(mut f: Fire) {
+    let t = f.steps.to_f32()
+    for x in 0..f.cols {
+        let at = x.to_f32()
+        let slow = f.field.perlin2(at * 0.075, t * 0.022).value
+        let quick = f.field.perlin2(at * 0.21 + 40.0, t * 0.07).value
+        let heat = std.f32.clamp(0.9 + slow * 0.6 + quick * 0.6, 0.0, 1.0)
+        for row in f.rows..f.rows + BED_ROWS { f.heat[row * f.cols + x] = heat }
+    }
+}
+
+/// Moves heat up a row, spreading it sideways and cooling it. Rows run top down, so each one still
+/// reads the previous step's heat from the rows below it.
+priv fn Fire.rise(mut f: Fire) {
+    let t = f.steps.to_f32()
+    let cooling: f32 = 2.05 / (f.rows.to_f32() * f.fuel)
+    let last = f.cols - 1
+    for row in 0..f.rows {
+        let below = (row + 1) * f.cols
+        let deeper = std.num.min(row + 2, f.rows + BED_ROWS - 1) * f.cols
+        // The cold pockets climb with the flames, a little slower than the heat does.
+        let y = row.to_f32() + t * 0.72
+        for x in 0..f.cols {
+            let left = if x == 0 { 0 } else { x - 1 }
+            let right = if x == last { last } else { x + 1 }
+            let spread = f.heat[below + left] * 0.22 + f.heat[below + x] * 0.36
+                + f.heat[below + right] * 0.22 + f.heat[deeper + x] * 0.2
+            let at = x.to_f32()
+            let broad = f.field.perlin3(at * 0.055, y * 0.05, t * 0.012).value
+            let fine = f.field.perlin3(at * 0.16, y * 0.11 + 90.0, t * 0.03).value
+            let chill = std.f32.clamp(1.0 + broad * 1.6 + fine * 1.5, 0.0, 4.0)
+            // Hot cells lose heat fastest, which leaves the long, faint shelves at the tips.
+            let loss = cooling * chill * (0.19 + spread)
+            f.heat[row * f.cols + x] = std.f32.clamp(spread - loss, 0.0, 1.0)
+        }
+    }
+}
+
+/// Moves the sparks, drops the dead ones, and now and then throws a new one.
+priv fn Fire.fly(mut f: Fire) {
+    for s in mut f.sparks {
+        s.x += s.drift
+        s.y -= s.rise
+        s.life -= 0.016
+    }
+    let edge = f.cols.to_f32()
+    f.sparks.retain { s => s.life > 0.0 && s.y >= 0.0 && s.x >= 0.0 && s.x < edge }
+    if f.rng.unit_f32() < SPARK_RATE * edge {
+        let x = f.rng.range_f32(0.0, edge)
+        let y = f.rng.range_f32(f.rows.to_f32() * 0.4, f.rows.to_f32())
+        f.sparks.push(Spark {
+            x, y,
+            drift: f.rng.range_f32(-0.12, 0.12),
+            rise: f.rng.range_f32(0.18, 0.5),
+            life: 1.0,
+        })
+    }
+}
