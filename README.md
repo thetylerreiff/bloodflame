@@ -2,7 +2,7 @@
 
 An ASCII fire for the terminal, written in [Blood](https://github.com/anomalyco/blood).
 
-![A frame of bloodflame](preview.png)
+![bloodflame burning in a terminal](preview.gif)
 
 ```sh
 blood run                               # try it
